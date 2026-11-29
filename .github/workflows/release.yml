@@ -1,0 +1,150 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FFMPEG_VERSION: '8.1.3'
+  # 2026-11-30 实测 ffmpeg.org 官方 tar.xz 的 sha256;不一致时构建直接失败。
+  FFMPEG_SHA256: '7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3'
+  X264_REF: '31e19f92f00c7003fa115047ce50978bc98c3a0d'
+
+jobs:
+  build:
+    name: build ${{ matrix.asset }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            asset: darwin-arm64
+          - runner: macos-15-intel
+            asset: darwin-x64
+          - runner: ubuntu-24.04
+            asset: linux-x64
+          - runner: ubuntu-24.04-arm
+            asset: linux-arm64
+          - runner: windows-2022
+            asset: win-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖 (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential nasm pkg-config
+
+      - name: 安装依赖 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install nasm pkg-config
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          update: true
+          # curl / xz 不在 msys2 base 里:build.sh 要用 curl 下源码、用 tar 解 .xz,
+          # 缺任何一个都在第一步就挂。
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-pkgconf
+            curl
+            xz
+            tar
+            patch
+            make
+            git
+
+      # x264 + ffmpeg 全量静态编译是这里最慢的一步。key 必须跟着脚本与补丁
+      # 走:补丁改了却复用旧树,build.sh 的 `grep -q bvc2` 会认为已打过补丁
+      # 而跳过,产物就静静停在旧解码器上。
+      - name: 缓存源码树与目标文件
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: bytevc2-${{ runner.os }}-${{ matrix.asset }}-${{ env.X264_REF }}-${{ hashFiles('build.sh', '0001-add-bvc2-decoder.patch') }}
+
+      - name: 构建 (Unix)
+        if: runner.os != 'Windows'
+        run: bash build.sh
+
+      - name: 构建 (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash build.sh
+
+      - name: 校验产物 (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bin in ffmpeg ffprobe; do
+            f="dist/bytevc2-$bin-${{ matrix.asset }}"
+            test -s "$f"
+            "$f" -hide_banner -version > v.txt 2>&1 || true
+            grep -q 'bvc2' v.txt || { echo "缺少 bvc2 版本标记"; exit 1; }
+            echo "OK $f"
+          done
+          ./dist/bytevc2-ffmpeg-${{ matrix.asset }} -hide_banner -decoders 2>/dev/null | grep -w bvc2
+          ./dist/bytevc2-ffmpeg-${{ matrix.asset }} -hide_banner -encoders 2>/dev/null | grep -w libx264
+
+      # Windows 必须用 msys2 shell 跑:exe 即使全静态也依赖 msys 的运行时环境,
+      # Git Bash 的 PATH 里没有 /mingw64/bin,直接跑会「找不到命令」。
+      - name: 校验产物 (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          for bin in ffmpeg ffprobe; do
+            f="dist/bytevc2-$bin-${{ matrix.asset }}.exe"
+            test -s "$f"
+            "$f" -hide_banner -version > v.txt 2>&1 || true
+            grep -q 'bvc2' v.txt || { echo "缺少 bvc2 版本标记"; exit 1; }
+            echo "OK $f"
+          done
+          ./dist/bytevc2-ffmpeg-${{ matrix.asset }}.exe -hide_banner -decoders 2>/dev/null | grep -w bvc2
+          ./dist/bytevc2-ffmpeg-${{ matrix.asset }}.exe -hide_banner -encoders 2>/dev/null | grep -w libx264
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    # workflow_dispatch 的 ref 是分支,gh-release 没有 tag 会直接报错。
+    # 手动触发只跑 build(产物在 Actions 页面可下载),发版必须打 tag。
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: 生成 SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd assets
+          for f in *; do
+            [ -f "$f" ] || continue
+            [ "$f" = "SHA256SUMS" ] && continue
+            sha256sum "$f" >> SHA256SUMS
+          done
+          cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            assets/bytevc2-ffmpeg-*
+            assets/bytevc2-ffprobe-*
+            assets/SHA256SUMS
+          fail_on_unmatched_files: true
+          generate_release_notes: true

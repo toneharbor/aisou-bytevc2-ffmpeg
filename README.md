@@ -77,7 +77,8 @@ bytevc2-ffmpeg -decryption_key <key_hex> -i encrypted.mp4 \
 `-version` 带 `bvc2`、`-decoders` 有 `bvc2`、`-encoders` 有 `libx264` →
 上传产物 → 汇总生成 `SHA256SUMS` → 建 Release。
 
-`macos-15-intel` 是 Intel 镜像；若该 label 不可用，改成 `macos-13`。
+`macos-15` 是 arm64 镜像、`macos-15-intel` 是 Intel 镜像（`macos-14` 与 `macos-13`
+已下线，别再写）。若某个 label 不可用，改 `macos-26` / `macos-26-intel`。
 
 ## 已知边界
 

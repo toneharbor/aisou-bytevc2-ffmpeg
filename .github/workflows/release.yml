@@ -22,7 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          # macos-14 已在 GitHub 下线,2026 年可用的 arm64 label 是
+          # macos-latest / macos-15 / macos-26 / xcode-27。
+          - runner: macos-15
             asset: darwin-arm64
           - runner: macos-15-intel
             asset: darwin-x64

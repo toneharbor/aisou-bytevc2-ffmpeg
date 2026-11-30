@@ -140,6 +140,11 @@ export PKG_CONFIG_PATH="$X264_PREFIX/lib/pkgconfig"
 CONFIGURE_ARGS=(
   --extra-version=bvc2
   --disable-everything --disable-doc --disable-debug --disable-network
+  # 必须关 autodetect:它会自动打开 libxcb/xlib/vulkan 等,把这些库的
+  # 绝对路径写进 EXTRALIBS。实测 macOS 产物因此动态依赖
+  # /usr/local/opt/libx11/lib/libX11.6.dylib 等 Homebrew 库,拷到用户机器
+  # 直接 dyld 报错。要发的是单文件,任何自动探测到的外部库都是风险。
+  --disable-autodetect
   --enable-gpl --enable-version3 --disable-shared --enable-static
   --pkg-config-flags=--static
   --enable-decoder=bvc2,vvc,h264,hevc,aac --enable-parser=h264,aac
